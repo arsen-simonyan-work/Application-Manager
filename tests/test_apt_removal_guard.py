@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "guard", Path(__file__).resolve().parents[1] / "src/main/resources/apt-removal-guard.py"
@@ -27,6 +28,17 @@ def cache(changes, broken=0, install=0, delete=None):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_metadata_format_and_held_status(self):
+        fields = ["Package", "Architecture", "Version", "Status", "Essential",
+                  "Protected", "Priority", "Section"]
+        fmt = "-f=" + "\t".join("$" + "{" + field + "}" for field in fields)
+        with patch.object(guard, "query", return_value="papers\tamd64\t1.0\tinstall ok installed\t\t\toptional\tgraphics") as query:
+            self.assertEqual(guard.metadata("papers"), meta())
+            query.assert_called_once_with("-W", fmt, "papers")
+        with patch.object(guard, "query", return_value="papers\tamd64\t1.0\thold ok installed\t\t\toptional\tgraphics"):
+            with self.assertRaises(guard.Blocked):
+                guard.metadata("papers")
+
     def test_optional_graphics_app(self):
         self.assertEqual(guard.policy_reasons(meta(), [LAUNCHER], LAUNCHER), [])
 
