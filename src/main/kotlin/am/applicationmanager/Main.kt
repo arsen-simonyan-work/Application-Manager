@@ -266,6 +266,11 @@ private fun ApplicationManager() {
                                 AppIcon(rec, 64)
                                 Text(app.name, fontWeight = FontWeight.Bold)
                                 Detail("Source", app.source)
+                                if (app.source == "Wine") {
+                                    WineLauncher.parse(LinuxBackend.tokenize(rec.exec))?.let {
+                                        Detail("Wine prefix", it.prefix())
+                                    }
+                                }
                                 Detail("Application identity", app.id)
                                 Detail("Command", rec.exec.ifBlank { "—" })
                                 Detail("Related launchers", app.launchers.size.toString())
@@ -282,7 +287,9 @@ private fun ApplicationManager() {
                                 if (app.source != "User") {
                                     OutlinedButton(onClick = {
                                         removing = RemoveRequest(rec, launcherOnly = false)
-                                    }, enabled = !removalBusy, modifier = Modifier.fillMaxWidth()) { Text("Uninstall application") }
+                                    }, enabled = !removalBusy, modifier = Modifier.fillMaxWidth()) {
+                                        Text(if (app.source == "Wine") "Open Wine uninstaller" else "Uninstall application")
+                                    }
                                 } else {
                                     Text("No package manager ownership is known. To remove a shortcut, " +
                                         "use the Launchers section.", style = MaterialTheme.typography.bodySmall)

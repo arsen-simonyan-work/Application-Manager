@@ -23,6 +23,7 @@ object CatalogScanner {
     private val genericRunners = setOf("env", "sh", "bash", "python", "python3", "wine", "java", "electron", "gio", "gtk-launch", "xdg-open")
 
     private fun keyFor(record: AppRecord): String {
+        if (record.group == "Wine") return "wine:" + record.path.ifBlank { record.entry }
         val args = LinuxBackend.tokenize(record.exec)
         val runFlatpak = args.indexOfLast { it == "flatpak" }
         if (runFlatpak >= 0 && args.getOrNull(runFlatpak + 1) == "run") {
@@ -40,7 +41,6 @@ object CatalogScanner {
         if (record.group == "Snap") {
             return "snap:${record.entry.removeSuffix(".snap").removeSuffix(".desktop").substringBefore('_')}"
         }
-        if (record.group == "Wine") return "wine:${record.path}"
         val executable = args.firstOrNull().orEmpty()
         val runner = File(executable).name.lowercase(Locale.ROOT)
         return if (runner.isNotBlank() && runner !in genericRunners) {
@@ -53,10 +53,14 @@ object CatalogScanner {
     fun from(scan: ScanResult): ApplicationCatalog {
         // Launcher records always correspond to actual .desktop files, not synthetic
         // package-manager rows. Keep duplicate shortcuts visible in this section.
-        val launchers = scan.all.filter { it.path.isNotBlank() }
+        val records = scan.all.map { record ->
+            val group = WineLauncher.group(record.group, LinuxBackend.tokenize(record.exec))
+            if (group == record.group) record else record.copy(group = group)
+        }
+        val launchers = records.filter { it.path.isNotBlank() }
             .distinctBy { it.path }
         val launcherKeys = launchers.map(::keyFor).toHashSet()
-        val candidates = scan.all.filter { record ->
+        val candidates = records.filter { record ->
             record.path.isNotBlank() || record.group == "Flatpak" ||
                 (record.group == "Snap" && keyFor(record) in launcherKeys)
         }
