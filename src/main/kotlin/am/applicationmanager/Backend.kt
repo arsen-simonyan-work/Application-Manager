@@ -2,7 +2,6 @@ package am.applicationmanager
 
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -60,7 +59,8 @@ object LinuxBackend {
         }
         reader.isDaemon = true
         reader.start()
-        val completed = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        val completed = if (timeoutSeconds == 0L) { process.waitFor(); true }
+            else process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
         if (!completed) {
             process.destroyForcibly()
             process.waitFor(2, TimeUnit.SECONDS)
@@ -262,19 +262,6 @@ object LinuxBackend {
         return rec.entry.removeSuffix(".desktop").removeSuffix(".flatpakref").ifBlank { rec.name }
     }
 
-    fun uninstallDescription(rec: AppRecord): String = when (rec.group) {
-        "Snap" -> "Remove Snap package: ${nativeId(rec)}"
-        "Flatpak" -> "Remove Flatpak application: ${nativeId(rec)}"
-        "Wine" -> "Open Wine uninstaller (select the application there)"
-        "User" -> "Remove user launcher: ${rec.path}\n(Installed application files are not deleted automatically.)"
-        else -> {
-            val exec = launchTokens(rec.exec).firstOrNull { it.startsWith('/') }
-            val pkg = owningPackage(exec ?: rec.path)
-            if (pkg == null) "Package ownership cannot be determined; no files will be deleted."
-            else "Remove system package: $pkg"
-        }
-    }
-
     fun isUserLauncher(rec: AppRecord): Boolean = try {
         val target = File(rec.path).canonicalFile
         val root = File(userDesktop).canonicalFile
@@ -290,35 +277,60 @@ object LinuxBackend {
         return true to "Launcher deleted; program files preserved"
     }
 
-    fun uninstall(rec: AppRecord): Pair<Boolean, String> {
+    data class RemovalPreview(
+        val record: AppRecord,
+        val allowed: Boolean,
+        val description: String,
+        internal val token: String? = null
+    )
+
+    private fun aptGuard(): String =
+        LinuxBackend::class.java.getResourceAsStream("/apt-removal-guard.py")
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            ?: error("Package safety guard is unavailable")
+
+    /** No direct package removal path. Unsupported backends are intentionally read-only. */
+    fun previewRemoval(rec: AppRecord): RemovalPreview {
+        if (rec.group == "Wine") return RemovalPreview(rec, true,
+            "Open Wine's external uninstaller. Application Manager will not remove files.")
+        if (rec.group != "System" || !File("/usr/bin/dpkg-query").canExecute() ||
+            !File("/usr/bin/python3").canExecute() || !File("/usr/bin/pkexec").canExecute()) {
+            return RemovalPreview(rec, false,
+                "Safe package removal is not available for this application or package manager. No changes made.")
+        }
+        return try {
+            val (code, output) = command("/usr/bin/python3", "-I", "-c", aptGuard(),
+                "preview", rec.path, timeoutSeconds = 90)
+            val lines = output.lines()
+            val marker = lines.filter { it.startsWith("AM_ALLOWED ") }
+            val token = marker.singleOrNull()?.removePrefix("AM_ALLOWED ")
+                ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+            val details = lines.filterNot { it.startsWith("AM_ALLOWED ") }.joinToString("\n").trim()
+            RemovalPreview(rec, code == 0 && token != null,
+                details.ifBlank { "Safety verification returned no details. No changes made." },
+                if (code == 0) token else null)
+        } catch (e: Exception) {
+            RemovalPreview(rec, false, "Safety verification failed: ${e.message}")
+        }
+    }
+
+    /** The privileged guard rechecks the confirmed transaction under the APT lock. */
+    @Synchronized
+    fun uninstall(rec: AppRecord, preview: RemovalPreview): Pair<Boolean, String> {
+        if (!preview.allowed || preview.record != rec) return false to "No approved removal plan"
         if (rec.group == "Wine") {
             start("wine", "uninstaller")
             return true to "Wine uninstaller opened"
         }
-        if (rec.group == "User") {
-            val target = File(rec.path)
-            val allowed = Path.of(userDesktop).toAbsolutePath().normalize()
-            require(target.toPath().toAbsolutePath().normalize().startsWith(allowed)) { "Unsafe user launcher path" }
-            require(target.extension == "desktop") { "Only .desktop launchers can be removed" }
-            Files.delete(target.toPath())
-            return true to "User launcher removed (application files preserved)"
+        if (rec.group != "System" || preview.token == null ||
+            !preview.token.matches(Regex("[0-9a-f]{64}"))) {
+            return false to "Safe package removal is not available"
         }
-        val args = when (rec.group) {
-            "Snap" -> listOf("snap", "remove", nativeId(rec))
-            "Flatpak" -> listOf("flatpak", "uninstall", "-y", nativeId(rec))
-            else -> {
-                val exec = launchTokens(rec.exec).firstOrNull { it.startsWith('/') }
-                val pkg = owningPackage(exec ?: rec.path) ?: return false to "Owning system package not found"
-                when {
-                    available("apt") -> listOf("pkexec", "apt", "remove", "-y", pkg)
-                    available("dnf") -> listOf("pkexec", "dnf", "remove", "-y", pkg)
-                    available("pacman") -> listOf("pkexec", "pacman", "-Rns", "--noconfirm", pkg)
-                    available("zypper") -> listOf("pkexec", "zypper", "-n", "rm", pkg)
-                    else -> return false to "Unsupported package manager"
-                }
-            }
-        }
-        val (code, output) = command(*args.toTypedArray(), timeoutSeconds = 600)
-        return (code == 0) to output.ifBlank { if (code == 0) "Completed" else "Command failed ($code)" }
+        // Never forcibly terminate dpkg in the middle of an approved transaction.
+        val (code, output) = command("/usr/bin/pkexec", "/usr/bin/python3", "-I", "-c",
+            aptGuard(), "execute", rec.path, preview.token, timeoutSeconds = 0)
+        val ok = code == 0 && output.lines().any { it == "AM_COMPLETED" }
+        val details = output.lines().filterNot { it == "AM_COMPLETED" }.joinToString("\n").trim()
+        return ok to details.ifBlank { if (ok) "Completed" else "Removal stopped or authentication cancelled" }
     }
 }
