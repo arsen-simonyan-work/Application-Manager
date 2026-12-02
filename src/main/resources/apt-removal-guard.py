@@ -10,8 +10,7 @@ from pathlib import Path
 
 OPTIONAL_SECTIONS = {
     "editors", "education", "games", "graphics", "hamradio", "math",
-    "office", "science", "sound", "text", "video", "web", "utils",
-    "misc", "electronics", "interpreters"
+    "office", "science", "sound", "text", "video", "web", "electronics"
 }
 PROTECTED = re.compile(
     r"^(?:apt(?:$|-)|dpkg(?:$|-)|lib|linux(?:$|-)|systemd|udev|dbus|"
@@ -19,7 +18,7 @@ PROTECTED = re.compile(
     r"passwd$|login$|mount$|cryptsetup|lvm2|network-manager|netplan|"
     r"openssh|firewalld|ufw$|gdm|sddm|lightdm|greetd|"
     r"gnome-shell|gnome-session|gnome-settings-daemon|gnome-control-center|"
-    r"mutter|nautilus|xdg-desktop-portal|xdg-user-dirs|"
+    r"mutter|nautilus|xdg-|desktop-file-utils|shared-mime-info|"
     r"ubuntu-desktop|ubuntu-session|ubuntu-minimal|ubuntu-standard|"
     r"plasma|kwin|kde-plasma|xfce4|cinnamon|mate-session|"
     r"xserver|xorg|wayland|pipewire|wireplumber|pulseaudio|"
@@ -75,7 +74,7 @@ def package_owner(launcher):
 
 def metadata(owner):
     fields = query("-W", "-f=" + "\t".join(
-        " + field + " for field in
+        "$" + "{" + field + "}" for field in
         ("Package", "Architecture", "Version", "Status", "Essential",
          "Protected", "Priority", "Section")), owner).split("\t")
     # Section is required and nonempty; stripping trailing whitespace is safe.
