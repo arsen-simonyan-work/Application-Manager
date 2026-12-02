@@ -30,15 +30,20 @@ preview() {
 execute() {
     /usr/bin/python3 -I "$guard" execute "/usr/share/applications/$1.desktop" "$2"
 }
-for p in am-safety-cascade am-safety-session; do
-    if preview "$p"; then echo "Unsafe preview allowed: $p"; exit 1; fi
-done
+if report=$(preview am-safety-cascade); then echo "Unsafe cascade allowed"; exit 1; fi
+printf '%s\n' "$report"
+grep -q 'Only the selected package may be removed' <<< "$report"
+if report=$(preview am-safety-session); then echo "Unsafe session removal allowed"; exit 1; fi
+printf '%s\n' "$report"
+grep -q 'owns system integration files' <<< "$report"
 report=$(preview am-safety-optional)
 printf '%s\n' "$report"
 token=$(printf '%s\n' "$report" | sed -n 's/^AM_ALLOWED //p')
 [[ "$token" =~ ^[0-9a-f]{64}$ ]]
 dpkg -i "$tmp/am-safety-unrelated.deb"
-if execute am-safety-optional "$token"; then echo "Stale approval was accepted"; exit 1; fi
+if report=$(execute am-safety-optional "$token"); then echo "Stale approval was accepted"; exit 1; fi
+printf '%s\n' "$report"
+grep -q 'Package state changed; review a new preview' <<< "$report"
 dpkg-query -W -f='${Status}\n' am-safety-optional | grep -qx 'install ok installed'
 report=$(preview am-safety-optional)
 token=$(printf '%s\n' "$report" | sed -n 's/^AM_ALLOWED //p')
