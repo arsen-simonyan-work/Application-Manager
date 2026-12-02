@@ -31,5 +31,5 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Compile Kotlin
-        run: bash gradlew --no-daemon compileKotlin
+      - name: Compile Kotlin and run regression tests
+        run: bash gradlew --no-daemon test
