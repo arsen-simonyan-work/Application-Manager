@@ -299,7 +299,7 @@ object LinuxBackend {
             return if (args == null) RemovalPreview(rec, false,
                 "Wine runner or existing prefix could not be safely verified. No changes made.")
             else RemovalPreview(rec, true,
-                "Open Wine's external uninstaller in prefix: " + wine.prefix() +
+                "Open Wine's external uninstaller in prefix: " + args[1].substringAfter('=') +
                     "\nApplication Manager will not remove files.", wineArgs = args)
         }
         if (rec.group != "System" || !File("/usr/bin/dpkg-query").canExecute() ||
