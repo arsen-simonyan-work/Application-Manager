@@ -2,21 +2,26 @@ name: Package safety
 on:
   pull_request:
   push:
-    branches: [master, fix/fail-closed-package-removal]
+    branches: [master]
+concurrency:
+  group: package-safety-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   safety:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
     steps:
       - uses: actions/checkout@v4
       - name: Pure policy tests
         run: python3 -m unittest discover -s tests -v
-      - name: APT integration in disposable Ubuntu 24.04
-        run: docker run --rm -v "$PWD:/repo:ro" ubuntu:24.04 bash /repo/tests/apt_guard_integration.sh
-      - name: APT integration in disposable Ubuntu 26.04
-        run: docker run --rm -v "$PWD:/repo:ro" ubuntu:26.04 bash /repo/tests/apt_guard_integration.sh
+      - name: APT integration in disposable Ubuntu
+        run: docker run --rm -v "$PWD:/repo:ro" ubuntu:${{ matrix.ubuntu }} bash /repo/tests/apt_guard_integration.sh
   compile:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -27,4 +32,4 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Compile Kotlin
-        run: bash gradlew compileKotlin
+        run: bash gradlew --no-daemon compileKotlin
