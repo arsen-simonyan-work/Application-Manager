@@ -131,16 +131,17 @@ object LinuxBackend {
     }
 
     /** Only .desktop launchers represent applications, never arbitrary directories. */
-    private fun desktopRecord(file: File, group: String): AppRecord? {
+    internal fun desktopRecord(file: File, group: String): AppRecord? {
         val fields = parseDesktop(file)
         if (fields["Type"]?.let { it != "Application" } == true ||
             bool(fields["NoDisplay"]) || bool(fields["Hidden"])) return null
         val exec = fields["Exec"].orEmpty()
-        val executable = launchTokens(exec).firstOrNull()
+        val wine = WineLauncher.parse(tokenize(exec))
+        val executable = wine?.runner ?: launchTokens(exec).firstOrNull()
         if (executable?.startsWith('/') == true && !File(executable).exists()) return null
         return AppRecord(
             localized(fields, "Name").ifBlank { file.nameWithoutExtension },
-            group, file.name, exec, file.absolutePath, fields["Icon"].orEmpty()
+            if (wine != null) "Wine" else group, file.name, exec, file.absolutePath, fields["Icon"].orEmpty()
         )
     }
 
@@ -207,10 +208,10 @@ object LinuxBackend {
 
     fun launch(rec: AppRecord) {
         val args = when {
+            WineLauncher.parse(tokenize(rec.exec)) != null -> tokenize(rec.exec)
             rec.exec.isNotBlank() -> launchTokens(rec.exec)
             rec.group == "Snap" -> listOf("snap", "run", nativeId(rec))
             rec.group == "Flatpak" -> listOf("flatpak", "run", nativeId(rec))
-            rec.group == "Wine" -> listOf("wine", "uninstaller")
             else -> emptyList()
         }
         require(args.isNotEmpty()) { "No launch command available" }
@@ -281,7 +282,8 @@ object LinuxBackend {
         val record: AppRecord,
         val allowed: Boolean,
         val description: String,
-        internal val token: String? = null
+        internal val token: String? = null,
+        internal val wineArgs: List<String>? = null
     )
 
     private fun aptGuard(): String =
@@ -291,8 +293,15 @@ object LinuxBackend {
 
     /** No direct package removal path. Unsupported backends are intentionally read-only. */
     fun previewRemoval(rec: AppRecord): RemovalPreview {
-        if (rec.group == "Wine") return RemovalPreview(rec, true,
-            "Open Wine's external uninstaller. Application Manager will not remove files.")
+        if (rec.group == "Wine" || WineLauncher.parse(tokenize(rec.exec)) != null) {
+            val wine = WineLauncher.parse(tokenize(rec.exec))
+            val args = wine?.uninstallerArgs()
+            return if (args == null) RemovalPreview(rec, false,
+                "Wine runner or existing prefix could not be safely verified. No changes made.")
+            else RemovalPreview(rec, true,
+                "Open Wine's external uninstaller in prefix: " + wine.prefix() +
+                    "\nApplication Manager will not remove files.", wineArgs = args)
+        }
         if (rec.group != "System" || !File("/usr/bin/dpkg-query").canExecute() ||
             !File("/usr/bin/python3").canExecute() || !File("/usr/bin/pkexec").canExecute()) {
             return RemovalPreview(rec, false,
@@ -318,9 +327,12 @@ object LinuxBackend {
     @Synchronized
     fun uninstall(rec: AppRecord, preview: RemovalPreview): Pair<Boolean, String> {
         if (!preview.allowed || preview.record != rec) return false to "No approved removal plan"
-        if (rec.group == "Wine") {
-            start("wine", "uninstaller")
-            return true to "Wine uninstaller opened"
+        if (rec.group == "Wine" || WineLauncher.parse(tokenize(rec.exec)) != null) {
+            val args = WineLauncher.parse(tokenize(rec.exec))?.uninstallerArgs()
+            if (args == null || args != preview.wineArgs)
+                return false to "Wine environment changed or could not be verified"
+            start(*args.toTypedArray())
+            return true to "Wine uninstaller opened; no files removed by Application Manager"
         }
         if (rec.group != "System" || preview.token == null ||
             !preview.token.matches(Regex("[0-9a-f]{64}"))) {
