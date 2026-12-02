@@ -56,6 +56,7 @@ afterEvaluate {
 }
 
 dependencies {
+    testImplementation(kotlin("test-junit"))
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation("com.github.weisj:jsvg:2.2.0")
