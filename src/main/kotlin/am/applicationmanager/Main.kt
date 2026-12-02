@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +78,7 @@ private fun ApplicationManager() {
     var status by remember { mutableStateOf("Ready") }
     var message by remember { mutableStateOf<FeedbackMessage?>(null) }
     var removing by remember { mutableStateOf<RemoveRequest?>(null) }
+    var removalBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun reportError(title: String, summary: String, error: Exception) {
@@ -279,7 +282,7 @@ private fun ApplicationManager() {
                                 if (app.source != "User") {
                                     OutlinedButton(onClick = {
                                         removing = RemoveRequest(rec, launcherOnly = false)
-                                    }, modifier = Modifier.fillMaxWidth()) { Text("Uninstall application") }
+                                    }, enabled = !removalBusy, modifier = Modifier.fillMaxWidth()) { Text("Uninstall application") }
                                 } else {
                                     Text("No package manager ownership is known. To remove a shortcut, " +
                                         "use the Launchers section.", style = MaterialTheme.typography.bodySmall)
@@ -343,30 +346,76 @@ private fun ApplicationManager() {
     }
 
     removing?.let { request ->
-        AlertDialog(onDismissRequest = { removing = null },
-            title = { Text(if (request.launcherOnly) "Delete launcher" else "Uninstall application") },
-            text = { SelectionContainer {
-                Text(request.record.name + "\n\n" +
-                    if (request.launcherOnly)
-                        "Delete only the .desktop shortcut? Installed files are preserved."
-                    else LinuxBackend.uninstallDescription(request.record))
-            } },
-            confirmButton = { TextButton(onClick = {
-                removing = null
-                scope.launch {
-                    try {
-                        val (ok, result) = withContext(Dispatchers.IO) {
-                            if (request.launcherOnly) LinuxBackend.deleteUserLauncher(request.record)
-                            else LinuxBackend.uninstall(request.record)
+        var preview by remember(request) { mutableStateOf<LinuxBackend.RemovalPreview?>(null) }
+        LaunchedEffect(request) {
+            if (!request.launcherOnly) {
+                preview = withContext(Dispatchers.IO) { LinuxBackend.previewRemoval(request.record) }
+            }
+        }
+        val checked = preview
+        val canConfirm = request.launcherOnly || checked?.allowed == true
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(when {
+                request.launcherOnly -> "Delete launcher"
+                checked == null -> "Checking package safety"
+                !checked.allowed -> "Removal blocked"
+                else -> "Confirm application removal"
+            }) },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(request.record.name, fontWeight = FontWeight.SemiBold)
+                    when {
+                        request.launcherOnly -> Text("Delete only the .desktop shortcut? Installed files are preserved.")
+                        checked == null -> {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text("Checking package ownership, dependencies and system protection. No changes are being made.")
                         }
-                        message = removalFeedback(request.record, request.launcherOnly, ok, result)
-                        if (ok) refreshApps()
-                    } catch (e: Exception) {
-                        message = removalFeedback(request.record, request.launcherOnly, false, e.message ?: e.toString())
+                        else -> {
+                            Text(if (checked.allowed) "Review the approved operation before continuing."
+                                else "For your system's safety, this operation cannot be performed.",
+                                color = if (checked.allowed) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.error)
+                            SelectionContainer { Text(checked.description) }
+                        }
                     }
                 }
-            }) { Text(if (request.launcherOnly) "Delete" else "Uninstall") } },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } })
+            },
+            confirmButton = {
+                if (canConfirm) {
+                    TextButton(enabled = !removalBusy, onClick = {
+                        if (!removalBusy) {
+                            removalBusy = true
+                            removing = null
+                            status = "Performing confirmed operation…"
+                            scope.launch {
+                                try {
+                                    val (ok, result) = withContext(Dispatchers.IO) {
+                                        if (request.launcherOnly) LinuxBackend.deleteUserLauncher(request.record)
+                                        else LinuxBackend.uninstall(request.record, requireNotNull(checked))
+                                    }
+                                    message = removalFeedback(request.record, request.launcherOnly, ok, result)
+                                    status = if (ok) "Operation completed" else "Operation stopped"
+                                    if (ok) refreshApps()
+                                } catch (e: Exception) {
+                                    status = "Operation stopped"
+                                    message = removalFeedback(request.record, request.launcherOnly, false,
+                                        e.message ?: e.toString())
+                                } finally { removalBusy = false }
+                            }
+                        }
+                    }) { Text(if (request.launcherOnly) "Delete shortcut" else
+                        if (request.record.group == "Wine") "Open uninstaller" else "Uninstall") }
+                } else if (checked != null) {
+                    TextButton(onClick = { removing = null }) { Text("Close") }
+                }
+            },
+            dismissButton = {
+                if (canConfirm || checked == null) {
+                    TextButton(onClick = { removing = null }) { Text("Cancel") }
+                }
+            })
     }
     message?.let { content ->
         FeedbackDialog(content, onDismiss = { message = null })
